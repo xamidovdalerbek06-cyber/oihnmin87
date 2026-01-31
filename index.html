@@ -1,0 +1,608 @@
+<!doctype html>
+<html lang="uz">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <title>Soya Sarguzashtlari</title>
+  <style>
+    html, body { margin:0; padding:0; height:100%; background:#0b1020; overflow:hidden; font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial; }
+    #wrap { position:fixed; inset:0; }
+    canvas { width:100%; height:100%; display:block; }
+    .hud {
+      position:fixed; left:12px; top:10px; color:#e8eefc;
+      background:rgba(0,0,0,.25); border:1px solid rgba(255,255,255,.12);
+      border-radius:12px; padding:10px 12px; backdrop-filter: blur(6px);
+      user-select:none; -webkit-user-select:none;
+      max-width:min(520px, calc(100vw - 24px));
+      line-height:1.25;
+    }
+    .hud b { font-weight:800; }
+    .hud small { opacity:.85; display:block; margin-top:4px; }
+    .btnbar {
+      position:fixed; left:0; right:0; bottom:12px; display:flex; justify-content:space-between;
+      padding:0 14px; gap:12px; pointer-events:none;
+    }
+    .btnrow { display:flex; gap:12px; pointer-events:auto; }
+    .btn {
+      width:72px; height:72px; border-radius:18px;
+      background:rgba(255,255,255,.12);
+      border:1px solid rgba(255,255,255,.18);
+      color:#e8eefc; font-weight:800; font-size:18px;
+      display:flex; align-items:center; justify-content:center;
+      backdrop-filter: blur(6px);
+      user-select:none; -webkit-user-select:none;
+      touch-action: manipulation;
+    }
+    .btn:active { transform: scale(0.98); }
+    #err {
+      position:fixed; left:12px; right:12px; bottom:110px;
+      color:#ffb4b4; background:rgba(60,0,0,.35); border:1px solid rgba(255,80,80,.35);
+      padding:10px 12px; border-radius:12px; display:none; white-space:pre-wrap;
+      max-height:35vh; overflow:auto;
+    }
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <canvas id="c"></canvas>
+  </div>
+
+  <div class="hud" id="hud">
+    <b>Soya Sarguzashtlari</b><br/>
+    Keys: <span id="keysNeed"></span> | Coins: <span id="coins"></span> | Level: <span id="lvl"></span>
+    <small>PC: A/D yoki ←/→ yurish, Space/W/↑ sakrash, R restart. Telefon: pastdagi tugmalar.</small>
+  </div>
+
+  <div id="err"></div>
+
+  <div class="btnbar">
+    <div class="btnrow">
+      <div class="btn" id="btnL">◀</div>
+      <div class="btn" id="btnR">▶</div>
+    </div>
+    <div class="btnrow">
+      <div class="btn" id="btnJ">⤒</div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+
+  const canvas = $("c");
+  const ctx = canvas.getContext("2d", { alpha: false });
+
+  const errBox = $("err");
+  function showErr(e){
+    errBox.style.display = "block";
+    errBox.textContent = "Xatolik chiqdi (Console ham tekshir):\n\n" + (e && (e.stack || e.message) ? (e.stack || e.message) : String(e));
+  }
+  window.addEventListener("error", (ev) => showErr(ev.error || ev.message));
+  window.addEventListener("unhandledrejection", (ev) => showErr(ev.reason));
+
+  // ---------- Resize ----------
+  let W = 0, H = 0, DPR = 1;
+  function resize(){
+    DPR = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+    W = Math.floor(window.innerWidth * DPR);
+    H = Math.floor(window.innerHeight * DPR);
+    canvas.width = W;
+    canvas.height = H;
+  }
+  window.addEventListener("resize", resize, { passive:true });
+  resize();
+
+  // ---------- Utilities ----------
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  function aabb(ax, ay, aw, ah, bx, by, bw, bh){
+    return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+  }
+
+  // ---------- Input ----------
+  const keys = new Set();
+  window.addEventListener("keydown", (e) => {
+    keys.add(e.key.toLowerCase());
+    if (["arrowleft","arrowright","arrowup"," "].includes(e.key.toLowerCase()) || e.key === " ") e.preventDefault();
+  }, { passive:false });
+  window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()), { passive:true });
+
+  // Touch buttons
+  const touch = { left:false, right:false, jump:false };
+  function bindBtn(btn, prop){
+    const down = (e)=>{ e.preventDefault(); touch[prop]=true; };
+    const up   = (e)=>{ e.preventDefault(); touch[prop]=false; };
+    btn.addEventListener("pointerdown", down);
+    btn.addEventListener("pointerup", up);
+    btn.addEventListener("pointercancel", up);
+    btn.addEventListener("pointerleave", up);
+  }
+  bindBtn($("btnL"), "left");
+  bindBtn($("btnR"), "right");
+  bindBtn($("btnJ"), "jump");
+
+  // ---------- Game data ----------
+  const TILE = 48;
+  const LEVELS = [
+    // Level 1
+    {
+      name: "Boshlanish",
+      spawn: { x: 80, y: 300 },
+      keysNeed: 1,
+      platforms: [
+        {x:-400, y:520, w:2400, h:80},
+        {x: 220, y:420, w:220, h:26},
+        {x: 520, y:350, w:220, h:26},
+        {x: 860, y:300, w:220, h:26},
+        {x: 1200, y:420, w:220, h:26},
+        {x: 1500, y:360, w:260, h:26},
+      ],
+      coins: [
+        {x: 260, y:380}, {x: 300, y:380}, {x: 340, y:380},
+        {x: 560, y:310}, {x: 600, y:310},
+        {x: 1240, y:380}, {x: 1280, y:380},
+      ],
+      keys: [{x: 910, y:260}],
+      enemies: [{x: 640, y: 500, dir: 1, minX: 520, maxX: 740}],
+      door: {x: 1760, y: 300, w: 46, h: 72},
+      bounds: { minX: -500, maxX: 2100, minY: -200, maxY: 900 },
+    },
+    // Level 2
+    {
+      name: "Ko'priklar",
+      spawn: { x: 60, y: 300 },
+      keysNeed: 2,
+      platforms: [
+        {x:-400, y:520, w:700, h:80},
+        {x: 380, y:520, w:700, h:80},
+        {x: 1180, y:520, w:1100, h:80},
+        {x: 260, y:420, w:180, h:26},
+        {x: 520, y:360, w:200, h:26},
+        {x: 800, y:300, w:220, h:26},
+        {x: 1120, y:240, w:240, h:26},
+        {x: 1480, y:320, w:260, h:26},
+        {x: 1820, y:260, w:240, h:26},
+      ],
+      coins: [
+        {x: 280, y:380}, {x: 560, y:320}, {x: 840, y:260},
+        {x: 1160, y:200}, {x: 1520, y:280}, {x: 1860, y:220},
+      ],
+      keys: [{x: 860, y: 260}, {x: 1880, y: 220}],
+      enemies: [
+        {x: 520, y: 500, dir: 1, minX: 400, maxX: 980},
+        {x: 1380, y: 500, dir: -1, minX: 1180, maxX: 2200},
+      ],
+      door: {x: 2160, y: 448, w: 46, h: 72},
+      bounds: { minX: -500, maxX: 2400, minY: -200, maxY: 1000 },
+    },
+    // Level 3
+    {
+      name: "Balandlik",
+      spawn: { x: 80, y: 420 },
+      keysNeed: 3,
+      platforms: [
+        {x:-500, y:580, w:3000, h:90},
+        {x: 220, y:470, w:240, h:26},
+        {x: 520, y:400, w:240, h:26},
+        {x: 820, y:330, w:240, h:26},
+        {x: 1120, y:260, w:240, h:26},
+        {x: 1420, y:190, w:240, h:26},
+        {x: 1720, y:260, w:240, h:26},
+        {x: 2020, y:330, w:240, h:26},
+      ],
+      coins: [
+        {x: 260, y:430},{x: 560, y:360},{x: 860, y:290},{x: 1160, y:220},
+        {x: 1460, y:150},{x: 1760, y:220},{x: 2060, y:290}
+      ],
+      keys: [{x: 860, y: 290}, {x: 1460, y: 150}, {x: 2060, y: 290}],
+      enemies: [{x: 520, y: 560, dir: 1, minX: -200, maxX: 2300}],
+      door: {x: 2320, y: 508, w: 46, h: 72},
+      bounds: { minX: -700, maxX: 2600, minY: -300, maxY: 1100 },
+    }
+  ];
+
+  // ---------- Game state ----------
+  let levelIndex = 0;
+  let level, world;
+  let cam = { x: 0, y: 0 };
+
+  function loadLevel(i){
+    levelIndex = (i + LEVELS.length) % LEVELS.length;
+    level = LEVELS[levelIndex];
+
+    world = {
+      keysNeed: level.keysNeed,
+      coinsLeft: level.coins.map(c => ({...c, r: 10, taken:false})),
+      keysLeft: level.keys.map(k => ({...k, r: 12, taken:false})),
+      enemies: level.enemies.map(e => ({...e, w: 44, h: 34, vy:0, alive:true})),
+      platforms: level.platforms.map(p => ({...p})),
+      door: {...level.door},
+      player: {
+        x: level.spawn.x, y: level.spawn.y,
+        w: 34, h: 44,
+        vx: 0, vy: 0,
+        onGround: false,
+        face: 1,
+        deadTimer: 0
+      },
+      won: false,
+      winTimer: 0,
+    };
+
+    // HUD
+    $("keysNeed").textContent = "0/" + world.keysNeed;
+    $("coins").textContent = "0";
+    $("lvl").textContent = (levelIndex + 1) + "/" + LEVELS.length;
+    errBox.style.display = "none";
+  }
+
+  // ---------- Physics ----------
+  const GRAV = 2400;
+  const MOVE = 850;
+  const JUMP = 960;
+  const FRICTION = 0.85;
+
+  function step(dt){
+    const p = world.player;
+
+    // Restart
+    if (keys.has("r")) { loadLevel(levelIndex); return; }
+
+    // Inputs
+    const left  = keys.has("a") || keys.has("arrowleft") || touch.left;
+    const right = keys.has("d") || keys.has("arrowright") || touch.right;
+    const jump  = keys.has("w") || keys.has("arrowup") || keys.has(" ") || touch.jump;
+
+    if (p.deadTimer > 0){
+      p.deadTimer -= dt;
+      if (p.deadTimer <= 0) loadLevel(levelIndex);
+      // fall a bit for drama
+      p.vy += GRAV * dt;
+      p.y += p.vy * dt;
+      return;
+    }
+
+    if (world.won){
+      world.winTimer -= dt;
+      if (world.winTimer <= 0) loadLevel(levelIndex + 1);
+      // small celebration bob
+      p.vx *= 0.95;
+      p.vy += GRAV * dt;
+      moveAndCollide(p, dt);
+      return;
+    }
+
+    let ax = 0;
+    if (left)  { ax -= MOVE; p.face = -1; }
+    if (right) { ax += MOVE; p.face =  1; }
+    p.vx += ax * dt;
+    if (!left && !right) p.vx *= Math.pow(FRICTION, dt * 60);
+
+    // Clamp speed
+    p.vx = clamp(p.vx, -520, 520);
+
+    // Jump (coyote)
+    if (jump && p.onGround){
+      p.vy = -JUMP;
+      p.onGround = false;
+    }
+
+    // Gravity
+    p.vy += GRAV * dt;
+    p.vy = clamp(p.vy, -2000, 2000);
+
+    // Move + collide
+    moveAndCollide(p, dt);
+
+    // Collect coins
+    let coinsTaken = 0;
+    for (const c of world.coinsLeft){
+      if (!c.taken && aabb(p.x, p.y, p.w, p.h, c.x-10, c.y-10, 20, 20)){
+        c.taken = true;
+      }
+      if (c.taken) coinsTaken++;
+    }
+
+    // Collect keys
+    let keysTaken = 0;
+    for (const k of world.keysLeft){
+      if (!k.taken && aabb(p.x, p.y, p.w, p.h, k.x-12, k.y-12, 24, 24)){
+        k.taken = true;
+      }
+      if (k.taken) keysTaken++;
+    }
+
+    $("coins").textContent = String(coinsTaken);
+    $("keysNeed").textContent = keysTaken + "/" + world.keysNeed;
+
+    // Enemies
+    for (const e of world.enemies){
+      if (!e.alive) continue;
+      const speed = 140;
+      e.x += e.dir * speed * dt;
+
+      if (e.x < e.minX) { e.x = e.minX; e.dir = 1; }
+      if (e.x > e.maxX) { e.x = e.maxX; e.dir = -1; }
+
+      // Enemy collision with platforms (keep on ground)
+      e.vy += GRAV * dt;
+      e.y += e.vy * dt;
+      // simple ground snap
+      for (const plat of world.platforms){
+        if (aabb(e.x, e.y, e.w, e.h, plat.x, plat.y, plat.w, plat.h)){
+          // land on top only
+          const prevY = e.y - e.vy * dt;
+          if (prevY + e.h <= plat.y + 2){
+            e.y = plat.y - e.h;
+            e.vy = 0;
+          }
+        }
+      }
+
+      // Player vs enemy
+      if (aabb(p.x, p.y, p.w, p.h, e.x, e.y, e.w, e.h)){
+        const pPrevY = p.y - p.vy * dt;
+        const stomp = (pPrevY + p.h <= e.y + 8) && (p.vy > 0);
+        if (stomp){
+          e.alive = false;
+          p.vy = -JUMP * 0.65;
+        } else {
+          // player dies
+          p.deadTimer = 0.7;
+          p.vx = -p.face * 180;
+          p.vy = -520;
+        }
+      }
+    }
+
+    // Door check
+    const d = world.door;
+    const canExit = (keysTaken >= world.keysNeed);
+    if (canExit && aabb(p.x, p.y, p.w, p.h, d.x, d.y, d.w, d.h)){
+      world.won = true;
+      world.winTimer = 0.9;
+    }
+
+    // Bounds (falling off)
+    if (p.y > level.bounds.maxY + 400){
+      p.deadTimer = 0.7;
+      p.vx = 0;
+      p.vy = -520;
+    }
+
+    // Camera follow (both X and Y)
+    const targetX = p.x + p.w/2 - (W/DPR)/2;
+    const targetY = p.y + p.h/2 - (H/DPR)/2;
+    cam.x += (targetX - cam.x) * (1 - Math.pow(0.001, dt)); // smooth
+    cam.y += (targetY - cam.y) * (1 - Math.pow(0.001, dt));
+
+    cam.x = clamp(cam.x, level.bounds.minX, level.bounds.maxX - (W/DPR));
+    cam.y = clamp(cam.y, level.bounds.minY, level.bounds.maxY - (H/DPR));
+  }
+
+  function moveAndCollide(p, dt){
+    // X axis
+    p.x += p.vx * dt;
+    for (const plat of world.platforms){
+      if (aabb(p.x, p.y, p.w, p.h, plat.x, plat.y, plat.w, plat.h)){
+        if (p.vx > 0) p.x = plat.x - p.w;
+        if (p.vx < 0) p.x = plat.x + plat.w;
+        p.vx = 0;
+      }
+    }
+
+    // Y axis
+    p.onGround = false;
+    p.y += p.vy * dt;
+    for (const plat of world.platforms){
+      if (aabb(p.x, p.y, p.w, p.h, plat.x, plat.y, plat.w, plat.h)){
+        // coming down
+        const prevY = p.y - p.vy * dt;
+        if (p.vy > 0 && prevY + p.h <= plat.y + 2){
+          p.y = plat.y - p.h;
+          p.vy = 0;
+          p.onGround = true;
+        } else if (p.vy < 0 && prevY >= plat.y + plat.h - 2){
+          p.y = plat.y + plat.h;
+          p.vy = 0;
+        } else {
+          // side overlap fallback
+          if (p.vx > 0) p.x = plat.x - p.w;
+          if (p.vx < 0) p.x = plat.x + plat.w;
+        }
+      }
+    }
+  }
+
+  // ---------- Render ----------
+  function draw(){
+    // Clear
+    ctx.fillStyle = "#0b1020";
+    ctx.fillRect(0,0,W,H);
+
+    const vx = cam.x, vy = cam.y;
+    const sx = (x)=> (x - vx) * DPR;
+    const sy = (y)=> (y - vy) * DPR;
+
+    // Background gradient
+    const g = ctx.createLinearGradient(0,0,0,H);
+    g.addColorStop(0,"#111a37");
+    g.addColorStop(1,"#070a14");
+    ctx.fillStyle = g;
+    ctx.fillRect(0,0,W,H);
+
+    // Stars
+    ctx.globalAlpha = 0.35;
+    ctx.fillStyle = "#ffffff";
+    for (let i=0;i<40;i++){
+      const px = (i*239) % 1200;
+      const py = (i*97) % 700;
+      const x = ((px + levelIndex*120) % 1200) - 100;
+      const y = ((py + levelIndex*60) % 700) - 80;
+      const r = 1 + (i % 2);
+      ctx.fillRect(x*DPR, y*DPR, r*DPR, r*DPR);
+    }
+    ctx.globalAlpha = 1;
+
+    // Platforms
+    for (const p of world.platforms){
+      const x = sx(p.x), y = sy(p.y), w = p.w*DPR, h = p.h*DPR;
+      // top surface
+      ctx.fillStyle = "rgba(255,255,255,0.10)";
+      ctx.fillRect(x, y, w, h);
+      ctx.fillStyle = "rgba(0,0,0,0.25)";
+      ctx.fillRect(x, y + h - 10*DPR, w, 10*DPR);
+    }
+
+    // Coins
+    for (const c of world.coinsLeft){
+      if (c.taken) continue;
+      const x = sx(c.x), y = sy(c.y);
+      ctx.beginPath();
+      ctx.fillStyle = "rgba(255, 220, 90, 0.95)";
+      ctx.arc(x, y, 10*DPR, 0, Math.PI*2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.strokeStyle = "rgba(255,255,255,0.55)";
+      ctx.lineWidth = 2*DPR;
+      ctx.arc(x, y, 6*DPR, 0, Math.PI*2);
+      ctx.stroke();
+    }
+
+    // Keys
+    for (const k of world.keysLeft){
+      if (k.taken) continue;
+      const x = sx(k.x), y = sy(k.y);
+      ctx.fillStyle = "rgba(140, 220, 255, 0.95)";
+      ctx.fillRect(x - 10*DPR, y - 6*DPR, 20*DPR, 12*DPR);
+      ctx.fillRect(x + 6*DPR, y - 2*DPR, 8*DPR, 4*DPR);
+      ctx.strokeStyle = "rgba(255,255,255,0.55)";
+      ctx.lineWidth = 2*DPR;
+      ctx.strokeRect(x - 10*DPR, y - 6*DPR, 20*DPR, 12*DPR);
+    }
+
+    // Door
+    const d = world.door;
+    const keysTaken = world.keysLeft.filter(k=>k.taken).length;
+    const canExit = keysTaken >= world.keysNeed;
+    {
+      const x = sx(d.x), y = sy(d.y), w = d.w*DPR, h = d.h*DPR;
+      ctx.fillStyle = canExit ? "rgba(120, 255, 170, 0.20)" : "rgba(255,255,255,0.08)";
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeStyle = canExit ? "rgba(120, 255, 170, 0.65)" : "rgba(255,255,255,0.35)";
+      ctx.lineWidth = 2*DPR;
+      ctx.strokeRect(x, y, w, h);
+      ctx.fillStyle = canExit ? "rgba(120,255,170,0.85)" : "rgba(255,255,255,0.55)";
+      ctx.beginPath();
+      ctx.arc(x + w*0.75, y + h*0.5, 4*DPR, 0, Math.PI*2);
+      ctx.fill();
+      if (!canExit){
+        ctx.fillStyle = "rgba(255,255,255,0.65)";
+        ctx.font = `${Math.floor(12*DPR)}px system-ui`;
+        ctx.fillText("LOCK", x + 6*DPR, y - 8*DPR);
+      }
+    }
+
+    // Enemies (mushroom-ish)
+    for (const e of world.enemies){
+      if (!e.alive) continue;
+      const x = sx(e.x), y = sy(e.y);
+      const w = e.w*DPR, h = e.h*DPR;
+
+      // body
+      ctx.fillStyle = "rgba(255, 160, 200, 0.85)";
+      ctx.fillRect(x + 10*DPR, y + 14*DPR, w - 20*DPR, h - 14*DPR);
+
+      // cap
+      ctx.fillStyle = "rgba(255, 90, 130, 0.95)";
+      ctx.beginPath();
+      ctx.ellipse(x + w/2, y + 14*DPR, w/2, 16*DPR, 0, Math.PI, 0);
+      ctx.fill();
+
+      // spots
+      ctx.fillStyle = "rgba(255,255,255,0.75)";
+      ctx.beginPath(); ctx.arc(x + w*0.35, y + 12*DPR, 4*DPR, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x + w*0.55, y + 8*DPR, 3*DPR, 0, Math.PI*2); ctx.fill();
+
+      // outline
+      ctx.strokeStyle = "rgba(0,0,0,0.25)";
+      ctx.lineWidth = 2*DPR;
+      ctx.strokeRect(x + 10*DPR, y + 14*DPR, w - 20*DPR, h - 14*DPR);
+    }
+
+    // Player (kid with big hat)
+    const pl = world.player;
+    {
+      const x = sx(pl.x), y = sy(pl.y);
+      const w = pl.w*DPR, h = pl.h*DPR;
+
+      // shadow
+      ctx.globalAlpha = 0.35;
+      ctx.fillStyle = "#000";
+      ctx.beginPath();
+      ctx.ellipse(x + w/2, y + h + 10*DPR, w*0.6, 8*DPR, 0, 0, Math.PI*2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+
+      // body
+      ctx.fillStyle = "rgba(160, 220, 255, 0.95)";
+      ctx.fillRect(x, y + 14*DPR, w, h - 14*DPR);
+
+      // head
+      ctx.fillStyle = "rgba(255, 220, 190, 0.95)";
+      ctx.fillRect(x + 6*DPR, y + 18*DPR, w - 12*DPR, 14*DPR);
+
+      // big hat
+      ctx.fillStyle = "rgba(60, 255, 190, 0.95)";
+      ctx.fillRect(x - 10*DPR, y, w + 20*DPR, 18*DPR);
+      ctx.fillStyle = "rgba(0,0,0,0.20)";
+      ctx.fillRect(x - 10*DPR, y + 14*DPR, w + 20*DPR, 4*DPR);
+
+      // eye
+      ctx.fillStyle = "rgba(0,0,0,0.65)";
+      const ex = x + (pl.face === 1 ? (w*0.65) : (w*0.35));
+      ctx.fillRect(ex, y + 26*DPR, 3*DPR, 3*DPR);
+
+      // death tint
+      if (pl.deadTimer > 0){
+        ctx.globalAlpha = 0.6;
+        ctx.fillStyle = "rgba(255,80,80,0.35)";
+        ctx.fillRect(x - 6*DPR, y - 6*DPR, w + 12*DPR, h + 12*DPR);
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    // Win message
+    if (world.won){
+      ctx.fillStyle = "rgba(0,0,0,0.35)";
+      ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = "rgba(255,255,255,0.92)";
+      ctx.font = `${Math.floor(36*DPR)}px system-ui`;
+      ctx.fillText("✅ Level tugadi!", 20*DPR, 70*DPR);
+      ctx.font = `${Math.floor(16*DPR)}px system-ui`;
+      ctx.fillText("Keyingi level yuklanadi...", 22*DPR, 98*DPR);
+    }
+  }
+
+  // ---------- Loop ----------
+  let last = performance.now();
+  loadLevel(0);
+
+  function loop(now){
+    const dt = clamp((now - last) / 1000, 0, 0.033);
+    last = now;
+
+    try {
+      step(dt);
+      draw();
+    } catch (e) {
+      showErr(e);
+      // stop loop so it doesn't spam
+      return;
+    }
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
